@@ -74,7 +74,7 @@ func (h *CreateOrUpdateUser) Serve(
 
 		log.Info("User created successfully", "userID", userID)
 
-		return nil
+		return h.verifyAttributes(ctx, realmName, userSpec)
 	}
 
 	// User exists — update
@@ -98,6 +98,41 @@ func (h *CreateOrUpdateUser) Serve(
 	userCtx.UserID = *existing.Id
 
 	log.Info("User updated successfully", "userID", *existing.Id)
+
+	return h.verifyAttributes(ctx, realmName, userSpec)
+}
+
+// verifyAttributes reads the user back and fails if Keycloak did not store some of the spec attributes.
+// Keycloak 24+ silently drops attributes not allowed by the realm user profile, e.g. when the user is
+// created before the realm userProfileConfig is applied. The error makes the reconcile retry.
+func (h *CreateOrUpdateUser) verifyAttributes(
+	ctx context.Context,
+	realmName string,
+	userSpec *keycloakApiAlpha.KeycloakUserSpec,
+) error {
+	if len(userSpec.AttributesV2) == 0 {
+		return nil
+	}
+
+	saved, _, err := h.kClientV2.Users.FindUserByUsername(ctx, realmName, userSpec.Username)
+	if err != nil {
+		return fmt.Errorf("unable to read back user: %w", err)
+	}
+
+	var missing []string
+
+	for k, v := range userSpec.AttributesV2 {
+		if len(v) > 0 && (saved.Attributes == nil || len((*saved.Attributes)[k]) == 0) {
+			missing = append(missing, k)
+		}
+	}
+
+	if len(missing) > 0 {
+		slices.Sort(missing)
+
+		return fmt.Errorf("user attributes %v were not saved by Keycloak, "+
+			"check realm userProfileConfig (unmanagedAttributePolicy or attributes)", missing)
+	}
 
 	return nil
 }

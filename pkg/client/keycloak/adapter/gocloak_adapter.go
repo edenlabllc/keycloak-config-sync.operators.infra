@@ -900,12 +900,6 @@ func getGclCln(client *dto.Client) gocloak.Client {
 		AuthenticationFlowBindingOverrides: &client.AuthenticationFlowBindingOverrides,
 	}
 
-	// Set the admin URL to the web URL for backwards compatibility.
-	// Before adding the admin URL field, the admin URL was the same as the web URL.
-	if client.AdminUrl == "" {
-		cl.AdminURL = &client.WebUrl
-	}
-
 	if len(client.RedirectUris) > 0 {
 		cl.RedirectURIs = &client.RedirectUris
 	}

@@ -140,6 +140,7 @@ func (r *Reconcile) Reconcile(ctx context.Context, request reconcile.Request) (r
 	term := makeTerminator(
 		gocloak.PString(realm.Realm),
 		keycloakRealmComponent.Spec.Name,
+		keycloakRealmComponent.Spec.SubType,
 		kClient,
 		objectmeta.PreserveResourcesOnDeletion(keycloakRealmComponent),
 	)
@@ -188,7 +189,7 @@ func (r *Reconcile) tryReconcile(
 		return fmt.Errorf("unable to map config secrets: %w", err)
 	}
 
-	cmp, err := kClient.GetComponent(ctx, realmName, keycloakRealmComponent.Spec.Name)
+	cmp, err := getComponent(ctx, kClient, realmName, keycloakComponent.Name, keycloakComponent.SubType)
 	if err != nil {
 		if !adapter.IsErrNotFound(err) {
 			return fmt.Errorf("unable to get component, unexpected error: %w", err)
@@ -210,6 +211,27 @@ func (r *Reconcile) tryReconcile(
 	return nil
 }
 
+// getComponent finds the realm component by name and subType. Names are not unique in Keycloak,
+// e.g. the default anonymous and authenticated client registration policies share names.
+func getComponent(
+	ctx context.Context,
+	kClient keycloak.Client,
+	realmName, name, subType string,
+) (*adapter.Component, error) {
+	components, err := kClient.GetComponents(ctx, realmName, &adapter.GetComponentsParams{Name: &name})
+	if err != nil {
+		return nil, fmt.Errorf("unable to get components: %w", err)
+	}
+
+	for i := range components {
+		if components[i].Name == name && components[i].SubType == subType {
+			return &components[i], nil
+		}
+	}
+
+	return nil, adapter.NotFoundError("component not found")
+}
+
 func (r *Reconcile) createKeycloakComponent(
 	ctx context.Context,
 	component *keycloakApiAlpha.KeycloakComponent,
@@ -221,6 +243,7 @@ func (r *Reconcile) createKeycloakComponent(
 		Config:       make(map[string][]string),
 		ProviderID:   component.Spec.ProviderID,
 		ProviderType: component.Spec.ProviderType,
+		SubType:      component.Spec.SubType,
 	}
 
 	for k, v := range component.Spec.Config {
@@ -274,7 +297,7 @@ func (r *Reconcile) getParentID(
 			return "", fmt.Errorf("unable to get parent component: %w", err)
 		}
 
-		kcParentComponent, err := kClient.GetComponent(ctx, kcRealmName, parentComponent.Spec.Name)
+		kcParentComponent, err := getComponent(ctx, kClient, kcRealmName, parentComponent.Spec.Name, parentComponent.Spec.SubType)
 		if err != nil {
 			return "", fmt.Errorf("unable to get parent component: %w", err)
 		}

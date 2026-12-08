@@ -125,16 +125,20 @@ func (r *Reconcile) Reconcile(ctx context.Context, request reconcile.Request) (r
 		return reconcile.Result{}, err
 	}
 
-	scope.Status.Error = ""
-	if err != nil && isSyncErr(err) {
-		scope.Status.Error = err.Error()
-	}
-
 	if id != "" {
 		scope.Status.ID = id
 	}
 
-	scope.Status.Phase = common.PhaseCompleted
+	result := reconcile.Result{}
+
+	if err != nil && err.Error() != "" {
+		// The referenced client, client scope or role may be created later by another resource, so retry.
+		scope.Status.Error = err.Error()
+		scope.Status.Phase = common.PhaseFailed
+		result.RequeueAfter = r.helper.SetFailureCount(scope)
+	} else {
+		helper.SetSuccessStatus(scope)
+	}
 
 	if statusErr := r.updateKeycloakScopeMappingStatus(ctx, scope, oldStatus); statusErr != nil {
 		return reconcile.Result{}, statusErr
@@ -142,7 +146,7 @@ func (r *Reconcile) Reconcile(ctx context.Context, request reconcile.Request) (r
 
 	log.Info("Reconciling KeycloakScopeMapping done")
 
-	return reconcile.Result{}, nil
+	return result, nil
 }
 
 func (r *Reconcile) tryReconcile(ctx context.Context, instance *keycloakApiAlpha.KeycloakScopeMapping) (string, error) {

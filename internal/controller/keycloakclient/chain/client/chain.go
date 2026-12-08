@@ -59,6 +59,13 @@ func (ch *Chain) Serve(
 	log.Info("Starting KeycloakClient chain")
 
 	for index, cl := range keycloakClientSettings.Spec.Client {
+		// Keycloak 26 forbids modifying the built-in realm-management client and its roles (HTTP 403).
+		if cl.ClientId == RealmManagementClient {
+			log.Info("Spec for built-in realm-management client is ignored: Keycloak does not allow modifying it")
+
+			continue
+		}
+
 		name := helper.RemoveSpecialChar(cl.Name)
 
 		dataClient := &DataClient{

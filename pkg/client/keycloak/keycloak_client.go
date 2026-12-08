@@ -206,7 +206,7 @@ type KCloakClientRoles interface {
 type KCloakComponents interface {
 	CreateComponent(ctx context.Context, realmName string, component *adapter.Component) error
 	UpdateComponent(ctx context.Context, realmName string, component *adapter.Component) error
-	DeleteComponent(ctx context.Context, realmName, componentName string) error
+	DeleteComponent(ctx context.Context, realmName, componentID string) error
 	GetComponent(ctx context.Context, realmName, componentName string) (*adapter.Component, error)
 	GetComponents(
 		ctx context.Context,

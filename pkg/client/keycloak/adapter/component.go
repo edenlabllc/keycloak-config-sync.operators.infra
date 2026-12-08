@@ -49,19 +49,10 @@ func (a GoCloakAdapter) UpdateComponent(ctx context.Context, realmName string, c
 	return nil
 }
 
-func (a GoCloakAdapter) DeleteComponent(ctx context.Context, realmName, componentName string) error {
-	component, err := a.GetComponent(ctx, realmName, componentName)
-	if err != nil {
-		if IsErrNotFound(err) {
-			return nil
-		}
-
-		return fmt.Errorf("unable to get component id: %w", err)
-	}
-
+func (a GoCloakAdapter) DeleteComponent(ctx context.Context, realmName, componentID string) error {
 	rsp, err := a.startRestyRequest().SetContext(ctx).SetPathParams(map[string]string{
 		keycloakApiParamRealm: realmName,
-		keycloakApiParamId:    component.ID,
+		keycloakApiParamId:    componentID,
 	}).Delete(a.buildPath(realmComponentEntity))
 
 	if rsp.StatusCode() == http.StatusNotFound {
