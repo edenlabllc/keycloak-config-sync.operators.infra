@@ -19,6 +19,7 @@ import (
 	keycloakApiAlpha "github.com/edenlabllc/keycloak-config-sync.operators.infra/api/v1alpha1"
 	"github.com/edenlabllc/keycloak-config-sync.operators.infra/internal/controller/helper"
 	helpermock "github.com/edenlabllc/keycloak-config-sync.operators.infra/internal/controller/helper/mocks"
+	"github.com/edenlabllc/keycloak-config-sync.operators.infra/pkg/client/keycloak/adapter"
 	"github.com/edenlabllc/keycloak-config-sync.operators.infra/pkg/client/keycloak/mocks"
 )
 
@@ -26,10 +27,20 @@ func TestReconcile_Reconcile(t *testing.T) {
 	tests := []struct {
 		name             string
 		status           keycloakApiAlpha.KeycloakScopeMappingStatus
+		getClientErr     error
 		syncErr          error
 		wantRequeueAfter time.Duration
 		wantStatus       keycloakApiAlpha.KeycloakScopeMappingStatus
 	}{
+		{
+			name:             "from client not found yet - failed status and requeue",
+			getClientErr:     adapter.NotFoundError("client not found"),
+			wantRequeueAfter: 10 * time.Second,
+			wantStatus: keycloakApiAlpha.KeycloakScopeMappingStatus{
+				Phase: common.PhaseFailed,
+				Error: "unable to create keycloak scope mapping: not found syncClientScopeMapping FromClient from-client",
+			},
+		},
 		{
 			name:             "role not found yet - failed status and requeue",
 			syncErr:          errors.New("failed to find role with name role1"),
@@ -75,12 +86,19 @@ func TestReconcile_Reconcile(t *testing.T) {
 				WithStatusSubresource(scopeMapping).
 				Build()
 
+			failed := tt.getClientErr != nil || tt.syncErr != nil
+
 			kClient := mocks.NewMockClient(t)
-			kClient.EXPECT().GetClient(mock.Anything, "realm", "from-client").
-				Return(&gocloak.Client{ID: gocloak.StringP("from-client-id")}, nil)
-			kClient.EXPECT().SyncRealmClientScopeMapping(
-				mock.Anything, "from-client-id", "realm", mock.Anything, mock.Anything,
-			).Return(tt.syncErr)
+
+			if tt.getClientErr != nil {
+				kClient.EXPECT().GetClient(mock.Anything, "realm", "from-client").Return(nil, tt.getClientErr)
+			} else {
+				kClient.EXPECT().GetClient(mock.Anything, "realm", "from-client").
+					Return(&gocloak.Client{ID: gocloak.StringP("from-client-id")}, nil)
+				kClient.EXPECT().SyncRealmClientScopeMapping(
+					mock.Anything, "from-client-id", "realm", mock.Anything, mock.Anything,
+				).Return(tt.syncErr)
+			}
 
 			h := helpermock.NewMockControllerHelper(t)
 			h.EXPECT().SetRealmOwnerRef(mock.Anything, mock.Anything).Return(nil)
@@ -89,7 +107,7 @@ func TestReconcile_Reconcile(t *testing.T) {
 				Return(&gocloak.RealmRepresentation{Realm: gocloak.StringP("realm")}, nil)
 			h.EXPECT().TryToDelete(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(false, nil)
 
-			if tt.syncErr != nil {
+			if failed {
 				h.EXPECT().SetFailureCount(mock.Anything).
 					RunAndReturn(func(fc helper.FailureCountable) time.Duration {
 						fc.SetFailureCount(1)
@@ -110,7 +128,7 @@ func TestReconcile_Reconcile(t *testing.T) {
 			require.NoError(t, k8sClient.Get(context.Background(),
 				types.NamespacedName{Name: "mapping", Namespace: "ns"}, got))
 
-			if tt.syncErr != nil {
+			if failed {
 				tt.wantStatus.FailureCount = 1
 			}
 

@@ -33,6 +33,7 @@ Final run from scratch:
   - user `amy` keeps the `resourceId` attribute;
   - the SMART Login executions are in the configured order.
 - The unit test suite passes: `go test ./...`.
+- Fix 7 was made after this run. It was verified separately on the same environment with test mappings: retry until the `FromClient` exists, and deletion after the `FromClient` is gone from Keycloak. The `adminUrl` documentation update has no runtime effect.
 - **Not verified:** the fhir config with the real custom plugins. It must be verified on a cluster with the custom Keycloak 26.8.2 image.
 
 ---
@@ -41,12 +42,13 @@ Final run from scratch:
 
 | # | Change | Why | Keycloak-version related |
 |---|--------|-----|--------------------------|
-| 1 | Removed the fallback "`adminUrl` = `webUrl` when empty" | Keycloak 26 rejects a client whose admin URL is the `${authBaseUrl}` placeholder. The kodjin `analytics-builder` client got it through this fallback. | yes |
+| 1 | Removed the fallback "`adminUrl` = `webUrl` when empty", and the field documentation (Go type, CRD, sample) that described it | Keycloak 26 rejects a client whose admin URL is the `${authBaseUrl}` placeholder. The kodjin `analytics-builder` client got it through this fallback. | yes |
 | 2 | The built-in `realm-management` client is skipped | Keycloak 26 forbids changes to `realm-management` and its roles (HTTP 403). The whole KeycloakClient CR failed because of it. | yes |
 | 3 | KeycloakUser verifies that the attributes were saved, and retries if not | Keycloak 24+ silently drops user attributes that the realm user profile does not allow. Users created before the realm user profile step lost them (fhir `amy` / `resourceId`). | yes |
 | 4 | KeycloakScopeMapping retries when a role / client scope does not exist yet | Previously the CR was marked `Completed` with an error and never retried, so the kodjin scope mappings needed an operator restart. | no (pre-existing) |
 | 5 | No nil-pointer panic when the client scope of a scope mapping is missing | Sync and delete dereferenced a missing client scope and crashed the reconcile. | no (pre-existing) |
 | 6 | KeycloakComponent sends `subType` and matches components by name **and** subType | The operator overwrote Keycloak's default anonymous client registration policies (Trusted Hosts, Consent Required, Max Clients, …) with `subType: ""`, which deactivated them. **Anonymous client registration was open in every managed realm**, most likely in the current Keycloak 23 environments too. | no (pre-existing, security) |
+| 7 | KeycloakScopeMapping: fixed the typo `not fount` → `not found` in the "missing `FromClient` / client scope" messages | The typo made these errors bypass fix 4: they were retried with exponential backoff, and a mapping whose `FromClient` / client scope was already gone from Keycloak could not be deleted (stuck in `Terminating`). | no (pre-existing) |
 
 ## 2. Required values changes
 
@@ -98,9 +100,7 @@ None identified. The chart renders valid CRs for Keycloak 26 with the values cha
 
 ## 5. Optional / recommended chart changes
 
-1. **Fix the `adminUrl` documentation.** It still says "If empty, webUrl is used", which is no longer true after fix 1:
-   - in the chart: `values.yaml`, `adminUrl` comment;
-   - in the operator: `api/v1alpha1/keycloakclient_types.go`, the `AdminUrl` field comment, which is also rendered into the CRD description.
+1. **Fix the `adminUrl` comment in the chart `values.yaml`.** It still says "If empty, webUrl is used", which is no longer true after fix 1. Remove that line. The same text in the operator (Go type, CRD description, sample) is already fixed.
 2. **Keep the admin credentials Secret when the CRs are deleted.** For example, use `helm.sh/resource-policy: keep` on the chart-managed admin Secret, or reference a pre-existing Secret (`keycloakCluster.secretRef`). Otherwise the finalizers deadlock (see 6.1).
 3. **Document `kubectl apply --server-side` for manual applies.** The rendered fhir KeycloakClient CR (all fhir clients and scopes in one object) is larger than the 256 KB annotation limit of client-side `kubectl apply`. Helm installs are not affected by this limit.
 
@@ -109,19 +109,15 @@ None identified. The chart renders valid CRs for Keycloak 26 with the values cha
 1. **Deleting the CRs together with the admin Secret deadlocks the finalizers.**
    - Trigger: `kubectl delete -f` of the whole render; probably also `helm uninstall` (not verified).
    - The finalizers cannot log in to Keycloak (`secret not found`), so the CRs hang.
-2. **KeycloakScopeMapping: typo `not fount`.**
-   - The message for a missing `FromClient` / client scope is not recognised as "not found".
-   - It therefore takes the generic error path with exponential backoff (up to about 16 min) instead of the short retry of fix 4.
-   - The mapping still converges, only slowly.
-3. **`syncClientScopeProtocolMappers` deletes and recreates all protocol mappers of a client scope on every reconcile.**
+2. **`syncClientScopeProtocolMappers` deletes and recreates all protocol mappers of a client scope on every reconcile.**
    - The mapper IDs churn.
    - There is a short window in which tokens miss claims.
-4. **`addScopeToClient` logs and swallows errors when linking a scope to a client.** A failed link is visible only in the operator log, not in the CR status.
-5. **The operator saves whole CRs with `Update`** to add labels (realm) and finalizers (auth flow).
+3. **`addScopeToClient` logs and swallows errors when linking a scope to a client.** A failed link is visible only in the operator log, not in the CR status.
+4. **The operator saves whole CRs with `Update`** to add labels (realm) and finalizers (auth flow).
    - `kubectl apply --server-side` then reports conflicts with the operator as a field manager on `KeycloakRealm.spec.roles` and `KeycloakAuthFlow.spec.authenticationExecutions`. This suggests that the operator changes spec content in memory.
    - It may affect server-side-apply deployments (Helm 4, GitOps). Needs investigation.
-6. **`KeycloakScopeMapping.SetError` always clears the error** (`api/v1alpha1/keycloakscopemapping_types.go`). It sets the message and then unconditionally overwrites it with `""`. It is harmless today because the controller sets `Status.Error` directly.
-7. **Dead code reported by the linter:**
+5. **`KeycloakScopeMapping.SetError` always clears the error** (`api/v1alpha1/keycloakscopemapping_types.go`). It sets the message and then unconditionally overwrites it with `""`. It is harmless today because the controller sets `Status.Error` directly.
+6. **Dead code reported by the linter:**
    - the constant `realmUsersProfile` (`gocloak_adapter.go`);
    - the function `convertMapRoleToRoleValues` (`gocloak_adapter_scope_mapping.go`).
 

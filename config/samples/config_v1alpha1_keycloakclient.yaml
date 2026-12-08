@@ -423,7 +423,7 @@ spec:
       # WebUrl is a client web url.
       webUrl: "https://exampel.com"
 
-      # AdminUrl is client admin url. If empty - WebUrl will be used.
+      # AdminUrl is client admin url.
       adminUrl: ""
 
       # HomeUrl is a client home url.

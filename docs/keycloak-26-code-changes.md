@@ -11,20 +11,25 @@ Migration summary, values and chart recommendations: [keycloak-26-migration-conc
 | 4 | [Scope mapping retries missing dependencies](#4-scope-mapping-retries-missing-dependencies) | KeycloakScopeMapping | pre-existing bug |
 | 5 | [No panic on a missing client scope in scope mappings](#5-no-panic-on-a-missing-client-scope-in-scope-mappings) | KeycloakScopeMapping | pre-existing bug |
 | 6 | [Components are matched by name and subType](#6-components-are-matched-by-name-and-subtype) | KeycloakComponent | pre-existing bug, security |
+| 7 | [Missing `FromClient` / client scope is handled like a missing role](#7-missing-fromclient--client-scope-is-handled-like-a-missing-role) | KeycloakScopeMapping | pre-existing bug |
 
-All changes are covered by unit tests. They were also verified together against Keycloak 26.8.2 with both real configs applied from scratch; see the Verification section of the conclusion.
+All changes are covered by unit tests. Changes 1–6 were also verified together against Keycloak 26.8.2 with both real configs applied from scratch; see the Verification section of the conclusion. Change 7 was made after that run and was verified separately against the same Keycloak with test mappings; see its section.
 
 ---
 
 ## 1. `adminUrl` is no longer copied from `webUrl`
 
-**File:** `pkg/client/keycloak/adapter/gocloak_adapter.go` (`getGclCln`)
+**Files:**
+- `pkg/client/keycloak/adapter/gocloak_adapter.go` (`getGclCln`)
+- `api/v1alpha1/keycloakclient_types.go`, `config/crd/bases/config.idp.edenlab.io_keycloakclients.yaml`, `config/samples/config_v1alpha1_keycloakclient.yaml` (documentation only)
 
 **Problem.**
 - When a client had no `adminUrl`, the operator sent `webUrl` as the admin URL. That was a backward-compatibility rule from before the `adminUrl` field existed.
 - Some configs use the placeholder `${authBaseUrl}` as `webUrl`, and Keycloak 26 rejects a client with that admin URL.
 
-**Change.** The fallback is removed. An empty `adminUrl` stays empty, as in upstream edp-keycloak-operator 1.36.
+**Change.**
+- The fallback is removed. An empty `adminUrl` stays empty, as in upstream edp-keycloak-operator 1.36.
+- The `AdminUrl` field documentation no longer says "If empty - WebUrl will be used": in the Go type, in the CRD description and in the sample. The CRD was edited by hand to match what `make manifests` generates from the Go comment.
 
 **Cases:**
 
@@ -119,10 +124,7 @@ What stays as before: a soft error still doesn't prevent removing the finalizer,
 | Role / client scope never created (config error) | `Completed` with error | `Failed` with error, retried with growing backoff |
 | Deletion while the role is already gone | finalizer removed | finalizer removed (unchanged) |
 
-**Known limitation.**
-- A missing `FromClient` produces the message `not fount …` (typo).
-- The typo means the message is not recognised as soft, so it takes the generic error path with controller-runtime's exponential backoff (up to about 16 min).
-- It converges, but slowly. This is tracked as a future task.
+A missing `FromClient` or client scope used to bypass this path because of a typo in its message; see change 7.
 
 **Tests:** `keycloakscopemapping_controller_test.go` (new) covers:
 - a role not found → `Failed` + requeue after 10s;
@@ -204,3 +206,43 @@ Deletion had the same flaw: it removed the first component with that name, which
 - 0 registration policies with an empty subType in both realms;
 - the anonymous defaults keep `anonymous`;
 - anonymous registration returns `403`.
+
+---
+
+## 7. Missing `FromClient` / client scope is handled like a missing role
+
+**File:** `internal/controller/keycloakscopemapping/keycloakscopemapping_controller.go` (`syncScopeMapping`, `syncClientScopeMapping`)
+
+**Problem.**
+- The controller decides whether a sync error is "soft" (a dependency is not created yet) by checking that the message contains `not found` (`helper.IsNoMatchScopeMapping`).
+- The messages for a missing `FromClient` and a missing client scope said `not fount …` (typo), so they took the hard error path:
+  - the reconcile returned before the deletion/finalizer step (`TryToDelete`);
+  - the retry used controller-runtime's default exponential backoff (5 ms doubling, capped at 1000 s) instead of the linear backoff of change 4.
+- Consequence: a mapping CR whose `FromClient` or client scope no longer exists in Keycloak could not be deleted. Every reconcile, including the one for the deletion, runs the sync first, failed on it, and never reached the finalizer removal. The CR stayed in `Terminating` until someone removed the finalizer by hand.
+- Example: on the first kodjin run the `analytics-builder` client failed on a missing Secret, and 80 scope mappings reported `not fount syncClientScopeMapping FromClient analytics-builder` on the hard path.
+
+**Change.** The typo is fixed (`not found`). Nothing else in the code matched on the old text.
+
+**Cases:**
+
+| Situation | Before | After |
+|-----------|--------|-------|
+| `FromClient` / client scope exists | unchanged | unchanged |
+| `FromClient` / client scope created later by another CR | `Failed`, exponential retry | `Failed`, linear retry (10 s, 20 s, 30 s, …), `failureCount` grows, `Completed` once it exists |
+| Mapping deleted after its `FromClient` / client scope is gone from Keycloak | finalizer never removed, CR stuck in `Terminating` | terminator runs, finalizer removed |
+| Mapping that never synced is deleted | finalizer never added, CR deleted | finalizer added on the first attempt; the terminator is a no-op (no `status.id`), finalizer removed |
+
+When the mapping had synced before, the terminator runs with the old `status.id`:
+- with `clientScope` set, the delete call does not use the `FromClient` at all;
+- with `client` set, Keycloak answers 404 for the missing `FromClient`, which the terminator treats as "skip".
+
+**Trade-offs** (the same as change 4 already has for a missing role):
+- **Retry timing.** For a dependency that appears within minutes, both backoffs pick it up after about the same time. Linear backoff has no cap: when a dependency is missing for a long time, the next retry is further away (about 70 min after a day of failures, against at most 16.7 min before). The operator does not watch clients, so a late fix is picked up at the next retry. A change to the mapping's spec or an operator restart retries immediately.
+- **Logging.** The hard path made controller-runtime log `Reconciler error` on every retry. The soft path reports the error only in the CR status (`phase: Failed`, `status.error`, `failureCount`).
+
+**Tests:** `keycloakscopemapping_controller_test.go`: the `FromClient` is not found → `Failed` with the `not found` message, requeue after 10 s, and the deletion step is called.
+
+**End-to-end evidence (Keycloak 26.8.2).** Two test mappings with the same missing `FromClient`, one with `clientScope` and one with `client`, without the `preserve-resources-no-delete` annotation:
+- applied before the `FromClient` existed: both `Failed` with the `not found` message, `failureCount` growing, finalizer added;
+- the `FromClient` created: both `Completed`, the role mapped in Keycloak;
+- the `FromClient` deleted in Keycloak, then the CRs deleted: both deleted. The terminator logged "Scope mapping has been deleted" for the `clientScope` mapping and "Scope mapping not found, skipping deletion." for the `client` mapping.

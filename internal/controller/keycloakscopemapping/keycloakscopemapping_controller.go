@@ -248,7 +248,7 @@ func syncScopeMapping(ctx context.Context,
 	}
 
 	if clientScope == nil || adapter.IsErrNotFound(err) {
-		return "", fmt.Errorf("not fount syncScopeMapping clientScope %s", instance.Spec.ClientScope)
+		return "", fmt.Errorf("not found syncScopeMapping clientScope %s", instance.Spec.ClientScope)
 	}
 
 	if err := cl.SyncRealmScopeMapping(ctx, realmName, clientScope.ID, getAdapterRoles(instance)); err != nil {
@@ -271,7 +271,7 @@ func syncClientScopeMapping(ctx context.Context,
 	}
 
 	if existingClient == nil || adapter.IsErrNotFound(err) {
-		return "", fmt.Errorf("not fount syncClientScopeMapping FromClient %s", instance.Spec.FromClient)
+		return "", fmt.Errorf("not found syncClientScopeMapping FromClient %s", instance.Spec.FromClient)
 	}
 
 	fromClientID := gocloak.PString(existingClient.ID)
