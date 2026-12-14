@@ -14,6 +14,8 @@ on:
     branches:
       - develop
       - release/*
+      #TODO: remove
+      - feature/*
 
 env:
   # AWS region of the AWS account storing images in AWS ECR.
