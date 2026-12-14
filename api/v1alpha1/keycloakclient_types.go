@@ -31,7 +31,6 @@ type Client struct {
 	WebUrl string `json:"webUrl,omitempty"`
 
 	// AdminUrl is client admin url.
-	// If empty - WebUrl will be used.
 	// +optional
 	AdminUrl string `json:"adminUrl,omitempty"`
 

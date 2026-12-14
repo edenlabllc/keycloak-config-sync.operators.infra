@@ -198,7 +198,6 @@ func TestGoCloakAdapter_DeleteComponent(t *testing.T) {
 	tests := []struct {
 		name         string
 		realmName    string
-		components   []Component
 		deleteStatus int
 		deleteBody   string
 		wantErr      bool
@@ -206,21 +205,13 @@ func TestGoCloakAdapter_DeleteComponent(t *testing.T) {
 		{
 			name:         "success",
 			realmName:    "realm-name",
-			components:   []Component{*testCmp},
 			deleteStatus: 200,
 			deleteBody:   "",
 			wantErr:      false,
 		},
 		{
-			name:       "no components",
-			realmName:  "realm-name-no-components",
-			components: []Component{},
-			wantErr:    false,
-		},
-		{
 			name:         "delete failure ignored",
 			realmName:    "realm-name-delete-failure",
-			components:   []Component{*testCmp},
 			deleteStatus: 404,
 			deleteBody:   "delete not found",
 			wantErr:      false,
@@ -230,17 +221,8 @@ func TestGoCloakAdapter_DeleteComponent(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				expectedGetPath := strings.Replace(realmComponent, "{realm}", tt.realmName, 1)
 				expectedDeletePath := strings.Replace(realmComponentEntity, "{realm}", tt.realmName, 1)
 				expectedDeletePath = strings.Replace(expectedDeletePath, "{id}", "test-id", 1)
-
-				if r.Method == http.MethodGet && r.URL.Path == expectedGetPath {
-					setJSONContentType(w)
-					w.WriteHeader(http.StatusOK)
-					_ = json.NewEncoder(w).Encode(tt.components)
-
-					return
-				}
 
 				if r.Method == http.MethodDelete && r.URL.Path == expectedDeletePath {
 					w.WriteHeader(tt.deleteStatus)
@@ -255,7 +237,7 @@ func TestGoCloakAdapter_DeleteComponent(t *testing.T) {
 
 			kcAdapter, _, _ := initAdapter(t, server)
 
-			err := kcAdapter.DeleteComponent(context.Background(), tt.realmName, testCmp.Name)
+			err := kcAdapter.DeleteComponent(context.Background(), tt.realmName, testCmp.ID)
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {

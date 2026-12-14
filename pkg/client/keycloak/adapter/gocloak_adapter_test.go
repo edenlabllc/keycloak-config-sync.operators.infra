@@ -397,6 +397,26 @@ func TestGoCloakAdapter_UpdateClient(t *testing.T) {
 	assert.True(t, errors.Is(err, updErr))
 }
 
+func TestGetGclCln_AdminURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		webUrl   string
+		adminUrl string
+		want     string
+	}{
+		{name: "explicit admin url", webUrl: "https://app.test", adminUrl: "https://admin.test", want: "https://admin.test"},
+		{name: "empty admin url stays empty", webUrl: "https://app.test", want: ""},
+		{name: "empty admin url with placeholder web url stays empty", webUrl: "${authBaseUrl}", want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cl := getGclCln(&dto.Client{WebUrl: tt.webUrl, AdminUrl: tt.adminUrl})
+			assert.Equal(t, tt.want, *cl.AdminURL)
+		})
+	}
+}
+
 func TestGoCloakAdapter_SyncClientProtocolMapper_Success(t *testing.T) {
 	client := dto.Client{
 		RealmName: "test",
