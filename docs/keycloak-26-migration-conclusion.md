@@ -34,7 +34,25 @@ Final run from scratch:
   - the SMART Login executions are in the configured order.
 - The unit test suite passes: `go test ./...`.
 - Fix 7 was made after this run. It was verified separately on the same environment with test mappings: retry until the `FromClient` exists, and deletion after the `FromClient` is gone from Keycloak. The `adminUrl` documentation update has no runtime effect.
-- **Not verified:** the fhir config with the real custom plugins. It must be verified on a cluster with the custom Keycloak 26.8.2 image.
+
+Run of the fhir config with the custom plugins, from scratch:
+
+- **Environment:**
+  - the custom Keycloak 26.8.2 image (`keycloak.fhir`, built from its `Dockerfile`, `start-dev`). It provides the custom providers the config uses: `audience-validator`, `auth-select-patient`, `oidc-client-scopes-selection-usersessionmodel-note-mapper`, `oidc-patient-prefix-usersessionmodel-note-mapper`;
+  - a fresh minikube and the operator with all fixes, as above.
+- **Applied config:** the latest fhir config without plugin substitutions. Changes: `userProfileConfig.unmanagedAttributePolicy: ADMIN_EDIT` (required, see 2.1) and the Helm label `host` replaced by a test host.
+- **Results**, without an operator restart:
+  - all CRs `Completed`. The errors in the operator log are the expected ordering ones on a fresh install: realm not created yet, `amy` saved before the realm user profile (fix 3 retried it), the browser flow set before the auth flow existed;
+  - Keycloak has the 451 `oidc-client-scopes-selection-usersessionmodel-note-mapper` and the 1 `oidc-patient-prefix-usersessionmodel-note-mapper` mappers of the config;
+  - the realm browser flow is `SMART App Launch`, and its `SMART Login` executions are in the configured order: `audience-validator` (disabled), `auth-username-password-form`, `auth-select-patient`;
+  - user `amy` keeps the `resourceId` attribute; anonymous client registration is rejected with `403`.
+- **SMART login** as `amy` through `infernoPublic` (scopes `openid fhirUser patient/Patient.read`):
+  - `auth-select-patient` selected amy's only patient without a form: the token response has `patient` and the access token `patient_id`;
+  - the id token has `fhirUser: Patient/<id>` from the patient-prefix mapper;
+  - the access token `aud` is the configured FHIR audience;
+  - the client-scopes-selection mapper ran (Keycloak log). It does not change `scope`, because the `CLIENT_SCOPES_SELECTION` required action is not enabled by the config;
+  - Keycloak showed the "update profile" page before issuing the code, see 2.3.
+- **Not verified:** a user with several patients. That path calls the FHIR server and needs an `internalFhirUrl` authenticator config, see 3.7.
 
 ---
 
@@ -68,6 +86,13 @@ Final run from scratch:
    - The operator no longer copies `webUrl` into an empty `adminUrl`.
    - Only clients that rely on the admin URL need it, e.g. for back-channel logout or admin callbacks.
    - In the current configs only kodjin `analytics-builder` relied on the fallback, and its value was the invalid `${authBaseUrl}`.
+3. **Decide how to handle the "update profile" page on login.**
+   - Keycloak 24+ realms have a user profile that by default requires `email`, `firstName` and `lastName`. A user who lacks any of them is sent to the "update profile" page (required action `VERIFY_PROFILE`) on login. On Keycloak 23 this check was off by default.
+   - fhir `amy` has all three empty and gets the page; so does any other user without them, including Inferno test runs.
+   - Options:
+     - set `email`, `firstName` and `lastName` on the users in the config. Covers only the users the config manages;
+     - make the attributes optional: list `email`, `firstName`, `lastName` under `userProfileConfig.attributes` without `required`. The operator replaces an attribute definition with the same name entirely, so each must be written in full (validations and permissions copied from the Keycloak 26 defaults). Covers all users.
+   - The operator cannot disable the `VERIFY_PROFILE` required action: the realm CR has no required actions setting.
 
 ## 3. Optional / recommended values changes
 
@@ -93,6 +118,7 @@ Final run from scratch:
    - classify every setting as "identical to the Keycloak 26 default → remove", "Keycloak 23 default that differs in 26 → consider" or "intentional → keep";
    - check specifically the new `basic` scope (it carries the `sub` claim) on clients whose default scopes were copied from Keycloak 23;
    - check the key providers: the configs use `hmac-generated` HS256, while Keycloak 26 creates `hmac-generated-hs512`.
+7. **Check the `auth-select-patient` configuration** (not related to the Keycloak version). The fhir `SMART Login` execution has no authenticator config. The plugin needs `internalFhirUrl` in it for users with several patients, otherwise their login fails ("The Patient Selection Authenticator must be configured with a valid FHIR base URL"). Users with one patient, like `amy`, are not affected. The KeycloakAuthFlow CR supports `authenticatorConfig` on an execution.
 
 ## 4. Required chart changes
 
@@ -128,3 +154,4 @@ None identified. The chart renders valid CRs for Keycloak 26 with the values cha
 3. **`adminUrl` is no longer derived from `webUrl`.** This is a behaviour change: clients that need an admin URL must set it explicitly (see 2.2).
 4. **Unmanaged user attributes are dropped unless the realm user profile allows them.** This is a Keycloak 24+ behaviour; see 2.1. With fix 3 the operator reports it as an error instead of silently losing data.
 5. **New built-in client scopes appear in every new realm** and are not part of the configs: `basic`, `organization`, `service_account`, `kc-admin-api`, `saml_organization`, `AuthnContextClassRef`. This is expected. Their effect on tokens (`basic` → `sub`) is part of the pending defaults review (3.6).
+6. **Users without `email`, `firstName` or `lastName` get the "update profile" page on login.** This is a Keycloak 24+ default; see 2.3 for the options.

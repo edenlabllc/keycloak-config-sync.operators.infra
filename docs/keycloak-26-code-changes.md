@@ -96,6 +96,8 @@ All changes are covered by unit tests. Changes 1–6 were also verified together
 
 **Tests:** `create_or_update_user_test.go` covers the existing attribute cases with the read-back, plus attributes dropped on create and on update.
 
+**End-to-end evidence:** in the run with the custom Keycloak image, `amy` was saved before the realm user profile was applied. The operator reported the missing `resourceId` twice, retried, and the user ended `Completed` with the attribute.
+
 ---
 
 ## 4. Scope mapping retries missing dependencies
@@ -104,16 +106,16 @@ All changes are covered by unit tests. Changes 1–6 were also verified together
 
 **Problem.**
 - A KeycloakScopeMapping refers to roles and client scopes that other CRs create (KeycloakClient, KeycloakRealm). On a fresh install they often do not exist yet when the mapping is reconciled.
-- "Role / client scope not found" was treated as a soft error, and the CR was set to `Completed` with the error in `status.error`. There was no requeue, and the controller ignores status-only updates.
+- When the role or client scope did not exist, the error was swallowed: the CR was set to `Completed` with the error in `status.error`. There was no requeue, and the controller ignores status-only updates.
 - So the mapping stayed unapplied until the operator restarted. On the kodjin config every fresh install needed an operator restart for the scope mappings to complete.
 
-**Change.** A soft error now:
+**Change.** When a role or client scope is missing, the controller now:
 - sets `phase: Failed` and keeps the error message;
 - requeues with the operator's standard failure backoff (`SetFailureCount`: 10s, 20s, 30s, …).
 
 On success, `SetSuccessStatus` sets `Completed`, clears the error and resets the failure count. This is the same pattern the KeycloakClient controller uses.
 
-What stays as before: a soft error still doesn't prevent removing the finalizer, so a mapping whose role is already gone can still be deleted.
+What stays as before: a missing role or client scope doesn't skip the deletion step, so a mapping whose role is already gone can still be deleted.
 
 **Cases:**
 
@@ -141,7 +143,7 @@ A missing `FromClient` or client scope used to bypass this path because of a typ
 - The code then dereferenced the missing scope: a nil-pointer panic on sync and on delete.
 
 **Change.** Both functions return the "not found" error of the client scope lookup:
-- **sync:** the error text contains "not found", so the controller treats it as a soft error and retries it (change 4);
+- **sync:** the error text contains "not found", so the controller treats it as a missing dependency: `Failed` and retried with linear backoff (change 4);
 - **delete:** the terminator already treats "not found" as "nothing to delete", so deletion completes.
 
 **Cases:**
@@ -149,7 +151,7 @@ A missing `FromClient` or client scope used to bypass this path because of a typ
 | Situation | Before | After |
 |-----------|--------|-------|
 | Client scope exists | mapping synced / deleted | unchanged |
-| Client scope not created yet (sync) | panic | soft error, retried until the scope exists |
+| Client scope not created yet (sync) | panic | `Failed`, retried until the scope exists |
 | Client scope already gone (delete) | panic, deletion blocked | deletion skipped, finalizer removed |
 
 **Tests:** `gocloak_adapter_client_scope_mapping_test.go` (new) covers sync and delete with a missing client scope.
@@ -214,12 +216,12 @@ Deletion had the same flaw: it removed the first component with that name, which
 **File:** `internal/controller/keycloakscopemapping/keycloakscopemapping_controller.go` (`syncScopeMapping`, `syncClientScopeMapping`)
 
 **Problem.**
-- The controller decides whether a sync error is "soft" (a dependency is not created yet) by checking that the message contains `not found` (`helper.IsNoMatchScopeMapping`).
-- The messages for a missing `FromClient` and a missing client scope said `not fount …` (typo), so they took the hard error path:
+- The controller recognises a missing dependency (a role, client or client scope that is not in Keycloak yet) by checking that the error message contains `not found` or `failed to find role with name` (`helper.IsNoMatchScopeMapping`). Such an error gets the handling of change 4: the deletion step still runs, then `Failed` with a linear retry.
+- The messages for a missing `FromClient` and a missing client scope said `not fount …` (typo), so they were not recognised and were handled like any other error:
   - the reconcile returned before the deletion/finalizer step (`TryToDelete`);
   - the retry used controller-runtime's default exponential backoff (5 ms doubling, capped at 1000 s) instead of the linear backoff of change 4.
 - Consequence: a mapping CR whose `FromClient` or client scope no longer exists in Keycloak could not be deleted. Every reconcile, including the one for the deletion, runs the sync first, failed on it, and never reached the finalizer removal. The CR stayed in `Terminating` until someone removed the finalizer by hand.
-- Example: on the first kodjin run the `analytics-builder` client failed on a missing Secret, and 80 scope mappings reported `not fount syncClientScopeMapping FromClient analytics-builder` on the hard path.
+- Example: on the first kodjin run the `analytics-builder` client failed on a missing Secret, and 80 scope mappings reported `not fount syncClientScopeMapping FromClient analytics-builder` and were handled this way.
 
 **Change.** The typo is fixed (`not found`). Nothing else in the code matched on the old text.
 
@@ -238,7 +240,7 @@ When the mapping had synced before, the terminator runs with the old `status.id`
 
 **Trade-offs** (the same as change 4 already has for a missing role):
 - **Retry timing.** For a dependency that appears within minutes, both backoffs pick it up after about the same time. Linear backoff has no cap: when a dependency is missing for a long time, the next retry is further away (about 70 min after a day of failures, against at most 16.7 min before). The operator does not watch clients, so a late fix is picked up at the next retry. A change to the mapping's spec or an operator restart retries immediately.
-- **Logging.** The hard path made controller-runtime log `Reconciler error` on every retry. The soft path reports the error only in the CR status (`phase: Failed`, `status.error`, `failureCount`).
+- **Logging.** Before, the error was returned to controller-runtime, which logs `Reconciler error` on every retry. Now the error is reported only in the CR status (`phase: Failed`, `status.error`, `failureCount`).
 
 **Tests:** `keycloakscopemapping_controller_test.go`: the `FromClient` is not found → `Failed` with the `not found` message, requeue after 10 s, and the deletion step is called.
 
