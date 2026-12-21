@@ -63,9 +63,7 @@ spec:
                         Important: FGAP:V1 Keycloak feature remains in preview and may be deprecated and removed in a future releases.
                       type: boolean
                     adminUrl:
-                      description: |-
-                        AdminUrl is client admin url.
-                        If empty - WebUrl will be used.
+                      description: AdminUrl is client admin url.
                       type: string
                     advancedProtocolMappers:
                       description: AdvancedProtocolMappers is a flag to enable advanced
