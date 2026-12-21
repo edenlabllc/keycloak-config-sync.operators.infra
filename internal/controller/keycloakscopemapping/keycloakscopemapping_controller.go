@@ -132,7 +132,6 @@ func (r *Reconcile) Reconcile(ctx context.Context, request reconcile.Request) (r
 	result := reconcile.Result{}
 
 	if err != nil && err.Error() != "" {
-		// The referenced client, client scope or role may be created later by another resource, so retry.
 		scope.Status.Error = err.Error()
 		scope.Status.Phase = common.PhaseFailed
 		result.RequeueAfter = r.helper.SetFailureCount(scope)

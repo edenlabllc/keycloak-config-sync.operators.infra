@@ -211,8 +211,6 @@ func (r *Reconcile) tryReconcile(
 	return nil
 }
 
-// getComponent finds the realm component by name and subType. Names are not unique in Keycloak,
-// e.g. the default anonymous and authenticated client registration policies share names.
 func getComponent(
 	ctx context.Context,
 	kClient keycloak.Client,

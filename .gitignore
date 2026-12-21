@@ -30,7 +30,3 @@ go.work
 *.kubeconfig
 dist
 .devcontainer
-
-# Temporary
-_external_src
-.claude

@@ -102,9 +102,6 @@ func (h *CreateOrUpdateUser) Serve(
 	return h.verifyAttributes(ctx, realmName, userSpec)
 }
 
-// verifyAttributes reads the user back and fails if Keycloak did not store some of the spec attributes.
-// Keycloak 24+ silently drops attributes not allowed by the realm user profile, e.g. when the user is
-// created before the realm userProfileConfig is applied. The error makes the reconcile retry.
 func (h *CreateOrUpdateUser) verifyAttributes(
 	ctx context.Context,
 	realmName string,
