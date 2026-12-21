@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -330,7 +331,7 @@ func TestCreateOrUpdateUser_Serve(t *testing.T) {
 			},
 			mockSetup: func(m *v2mocks.MockUsersClient) {
 				m.EXPECT().FindUserByUsername(context.Background(), "test-realm", "testuser").
-					Return(nil, nil, keycloakv2.ErrNotFound)
+					Return(nil, nil, keycloakv2.ErrNotFound).Once()
 
 				attrs := map[string][]string{"dept": {"engineering"}}
 
@@ -348,9 +349,40 @@ func TestCreateOrUpdateUser_Serve(t *testing.T) {
 						Header: http.Header{"Location": []string{"http://keycloak/users/user-attr-123"}},
 					},
 				}, nil)
+				m.EXPECT().FindUserByUsername(context.Background(), "test-realm", "testuser").
+					Return(&keycloakv2.UserRepresentation{Attributes: &attrs}, nil, nil).Once()
 			},
 			wantErr:    require.NoError,
 			expectedID: "user-attr-123",
+		},
+		{
+			name: "error - created user attributes dropped by Keycloak user profile",
+			user: &keycloakApiAlpha.KeycloakUser{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-user",
+					Namespace: "default",
+				},
+				Spec: keycloakApiAlpha.KeycloakUserSpec{
+					Username:     "testuser",
+					AttributesV2: map[string][]string{"dept": {"engineering"}, "team": {"core"}},
+				},
+			},
+			mockSetup: func(m *v2mocks.MockUsersClient) {
+				m.EXPECT().FindUserByUsername(context.Background(), "test-realm", "testuser").
+					Return(nil, nil, keycloakv2.ErrNotFound).Once()
+				m.EXPECT().CreateUser(context.Background(), "test-realm", mock.Anything).
+					Return(&keycloakv2.Response{
+						HTTPResponse: &http.Response{
+							Header: http.Header{"Location": []string{"http://keycloak/users/user-attr-123"}},
+						},
+					}, nil)
+				m.EXPECT().FindUserByUsername(context.Background(), "test-realm", "testuser").
+					Return(&keycloakv2.UserRepresentation{}, nil, nil).Once()
+			},
+			wantErr: func(t require.TestingT, err error, _ ...any) {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "user attributes [dept team] were not saved by Keycloak")
+			},
 		},
 		{
 			name: "success - update user with attributes (non-addOnly removes stale keys)",
@@ -376,7 +408,7 @@ func TestCreateOrUpdateUser_Serve(t *testing.T) {
 				}
 
 				m.EXPECT().FindUserByUsername(context.Background(), "test-realm", "testuser").
-					Return(existingUser, nil, nil)
+					Return(existingUser, nil, nil).Once()
 
 				mergedAttrs := map[string][]string{"dept": {"engineering"}}
 
@@ -391,9 +423,39 @@ func TestCreateOrUpdateUser_Serve(t *testing.T) {
 					Email:           ptr.To(""),
 					Attributes:      &mergedAttrs,
 				}).Return(nil, nil)
+				m.EXPECT().FindUserByUsername(context.Background(), "test-realm", "testuser").
+					Return(&keycloakv2.UserRepresentation{Attributes: &mergedAttrs}, nil, nil).Once()
 			},
 			wantErr:    require.NoError,
 			expectedID: "existing-user-id",
+		},
+		{
+			name: "error - updated user attributes dropped by Keycloak user profile",
+			user: &keycloakApiAlpha.KeycloakUser{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-user",
+					Namespace: "default",
+				},
+				Spec: keycloakApiAlpha.KeycloakUserSpec{
+					Username:     "testuser",
+					AttributesV2: map[string][]string{"dept": {"engineering"}},
+				},
+			},
+			mockSetup: func(m *v2mocks.MockUsersClient) {
+				m.EXPECT().FindUserByUsername(context.Background(), "test-realm", "testuser").
+					Return(&keycloakv2.UserRepresentation{
+						Id:       ptr.To("existing-user-id"),
+						Username: ptr.To("testuser"),
+					}, nil, nil).Once()
+				m.EXPECT().UpdateUser(context.Background(), "test-realm", "existing-user-id", mock.Anything).
+					Return(nil, nil)
+				m.EXPECT().FindUserByUsername(context.Background(), "test-realm", "testuser").
+					Return(&keycloakv2.UserRepresentation{}, nil, nil).Once()
+			},
+			wantErr: func(t require.TestingT, err error, _ ...any) {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "user attributes [dept] were not saved by Keycloak")
+			},
 		},
 		{
 			name: "success - update user with attributes (addOnly merges without removing)",
@@ -419,7 +481,7 @@ func TestCreateOrUpdateUser_Serve(t *testing.T) {
 					Attributes: &existingAttrs,
 				}
 				m.EXPECT().FindUserByUsername(context.Background(), "test-realm", "testuser").
-					Return(existingUser, nil, nil)
+					Return(existingUser, nil, nil).Once()
 				// addOnly: merges new values, keeps extra key, deduplicates
 				mergedAttrs := map[string][]string{
 					"dept":  {"existing-val", "engineering"},
@@ -436,6 +498,8 @@ func TestCreateOrUpdateUser_Serve(t *testing.T) {
 					Email:           ptr.To(""),
 					Attributes:      &mergedAttrs,
 				}).Return(nil, nil)
+				m.EXPECT().FindUserByUsername(context.Background(), "test-realm", "testuser").
+					Return(&keycloakv2.UserRepresentation{Attributes: &mergedAttrs}, nil, nil).Once()
 			},
 			wantErr:    require.NoError,
 			expectedID: "existing-user-id",

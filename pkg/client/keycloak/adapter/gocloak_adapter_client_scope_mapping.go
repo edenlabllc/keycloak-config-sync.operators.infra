@@ -56,18 +56,14 @@ func (a GoCloakAdapter) SyncRealmClientScopeMapping(ctx context.Context,
 func (a GoCloakAdapter) createOrDeleteRoleScope(
 	ctx context.Context, realmName string, fromClientID string, rols []RealmRole, opts ScopeMappingOptions,
 ) error {
-	existingClientRolesWithScope := make(map[string]gocloak.Role, 0)
-
 	clientScope, err := a.GetClientScope(ctx, opts.ClientScope, realmName)
-	if err != nil && !IsErrNotFound(err) {
+	if err != nil {
 		return fmt.Errorf("unable to get client scope: %w", err)
 	}
 
-	if err == nil {
-		existingClientRolesWithScope, err = a.GetScopeMappingRealmRoles(ctx, realmName, clientScope.ID)
-		if err != nil {
-			return fmt.Errorf("failed to get realm roles by scope: %w", err)
-		}
+	existingClientRolesWithScope, err := a.GetScopeMappingRealmRoles(ctx, realmName, clientScope.ID)
+	if err != nil {
+		return fmt.Errorf("failed to get realm roles by scope: %w", err)
 	}
 
 	existingRoles, err := a.getExistingClientRoles(ctx, realmName, fromClientID)
@@ -166,7 +162,7 @@ func (a GoCloakAdapter) DeleteClientScopeMappingRealmRoles(ctx context.Context,
 
 	if opts.isOnlyClientScope() {
 		clientScope, err := a.GetClientScope(ctx, opts.ClientScope, realmName)
-		if err != nil && !IsErrNotFound(err) {
+		if err != nil {
 			return fmt.Errorf("unable to get client scope: %w", err)
 		}
 
